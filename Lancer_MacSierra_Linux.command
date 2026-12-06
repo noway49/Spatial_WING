@@ -2,7 +2,7 @@
 cd "$(dirname "$0")"
 
 echo "========================================================"
-echo "  IA-ROTATION OSC - BEHRINGER WING (macOS / Linux)"
+echo "  ROTATION OSC - BEHRINGER WING (macOS / Linux)"
 echo "========================================================"
 
 # Utilise python3.9 en priorité sur macOS High Sierra, sinon python3
@@ -35,6 +35,6 @@ if ! python -c "import kivy, pythonosc" &> /dev/null; then
     fi
 fi
 
-echo "Demarrage de IA-RotationOSC..."
-python IA_chaseRotationOSC.py
+echo "Demarrage de RotationOSC..."
+python chaseRotationOSC.py
 read -p "Application fermee. Appuyez sur Entree..."
