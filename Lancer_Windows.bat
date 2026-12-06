@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 echo ========================================================
-echo   IA-ROTATION OSC - BEHRINGER WING (Mode PC Windows)
+echo   ROTATION OSC - BEHRINGER WING (Mode PC Windows)
 echo ========================================================
 
 python --version >nul 2>&1
@@ -21,6 +21,6 @@ if errorlevel 1 (
     python -m pip install kivy python-osc
 )
 
-echo Demarrage de IA-RotationOSC...
-python IA_chaseRotationOSC.py
+echo Demarrage de RotationOSC...
+python chaseRotationOSC.py
 pause
