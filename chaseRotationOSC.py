@@ -1,6 +1,6 @@
 """
 ================================================================================
-  IA-ROTATION OSC & CHASERS SPATIALISÉS POUR BEHRINGER WING (Noway 2026)
+  ROTATION OSC & CHASERS SPATIALISÉS POUR BEHRINGER WING (Noway 2026)
 ================================================================================
 
 1. PRÉSENTATION GÉNÉRALE & ARCHITECTURE RÉSEAU
