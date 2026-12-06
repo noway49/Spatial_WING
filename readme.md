@@ -5,8 +5,8 @@
 \paperw11900\paperh16840\margl1440\margr1440\vieww10800\viewh8400\viewkind0
 \pard\tx566\tx1133\tx1700\tx2267\tx2834\tx3401\tx3968\tx4535\tx5102\tx5669\tx6236\tx6803\pardirnatural\partightenfactor0
 
-\f0\fs24 \cf0 cat << 'EOF' > /Users/noway/Desktop/IA_chase-RotationOSC/README.md\
-# IA-Rotation OSC - Behringer Wing\
+\f0\fs24 \cf0 cat << 'EOF' > chase-RotationOSC/README.md\
+# Rotation OSC - Behringer Wing\
 \
 Contr\'f4leur OSC pour console **Behringer Wing** d\'e9velopp\'e9 avec Python et Kivy.\
 \
