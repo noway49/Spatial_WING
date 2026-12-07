@@ -1,6 +1,6 @@
 """
 ================================================================================
-  ROTATION OSC & CHASERS SPATIALISÉS POUR BEHRINGER WING (Noway 2026)
+  IA-ROTATION OSC & CHASERS SPATIALISÉS POUR BEHRINGER WING (Noway 2026)
 ================================================================================
 
 1. PRÉSENTATION GÉNÉRALE & ARCHITECTURE RÉSEAU
@@ -96,6 +96,7 @@ from kivy.uix.dropdown import DropDown
 from kivy.uix.widget import Widget
 from kivy.graphics import Color, Line, Ellipse, Rectangle
 from kivy.core.text import Label as CoreLabel
+from kivy.uix.progressbar import ProgressBar
 
 import socket
 
@@ -758,6 +759,57 @@ class RotaView(BoxLayout):
                     btn.background_color = "#2CE154"   # Mémoire remplie (Vert)
                 else:
                     btn.background_color = (.8, .8, 0, 1)  # Mémoire vide (Jaune par défaut)
+
+    courbe_chasers = "Puissance Constante"  # Choix : "Puissance Constante", "Cubique", "S-Curve"
+
+    def basculer_courbe_chasers(self):
+        ordre = ["Puissance Constante", "Cubique", "S-Curve", "Linéaire"]
+        idx = (ordre.index(self.courbe_chasers) + 1) % len(ordre) if self.courbe_chasers in ordre else 0
+        self.courbe_chasers = ordre[idx]
+        self._maj_bouton_courbe_ui()
+        self.txt_adresse_locale1.text = f"Courbe Chasers -> {self.courbe_chasers}"
+
+    def _maj_bouton_courbe_ui(self):
+        btn = getattr(self, "bouton_courbe_chaser", None)
+        if not btn:
+            return
+        if self.courbe_chasers == "Puissance Constante":
+            btn.text = "Courbe: Cos/Sin"
+            btn.background_color = "#2980b9"
+        elif self.courbe_chasers == "Cubique":
+            btn.text = "Courbe: Cubique"
+            btn.background_color = "#8e44ad"
+        elif self.courbe_chasers == "S-Curve":
+            btn.text = "Courbe: S-Curve"
+            btn.background_color = "#16a085"
+        else:
+            btn.text = "Courbe: Linéaire"
+            btn.background_color = "#d35400"
+
+    def _calculer_niveau_courbe(self, val_start, val_end, t):
+        if self.courbe_chasers == "Puissance Constante":
+            angle = t * (math.pi / 2.0)
+            p_start = (val_start * math.cos(angle)) ** 2
+            p_end = (val_end * math.sin(angle)) ** 2
+            return math.sqrt(p_start + p_end)
+
+        elif self.courbe_chasers == "S-Curve":
+            s = t * t * (3.0 - 2.0 * t)
+            return val_start * (1.0 - s) + val_end * s
+
+        elif self.courbe_chasers == "Linéaire":
+            return val_start + (val_end - val_start) * t
+
+        else:
+            curr_start = val_start * (1 - pow(t, 3))
+            curr_end = val_end * (1 - pow((1 - t), 3))
+            if val_end > val_start:
+                return val_start if curr_end < val_start else curr_end
+            elif val_end < val_start:
+                return curr_start if curr_start > curr_end else curr_end
+            return val_end
+
+
     def executer_chasers_parcours(self):
         import random
         maintenant = time.time()
@@ -812,17 +864,7 @@ class RotaView(BoxLayout):
                     mx_k = f"MX{m}"
                     val_start = float(cp["pos_depart"].get(mx_k, 0.0))
                     val_end = float(cp["pos_arrivee"].get(mx_k, 0.0))
-
-                    curr_start = val_start * (1 - pow(t, 3))
-                    curr_end = val_end * (1 - pow((1 - t), 3))
-                    if val_end > val_start:
-                        val_curr = val_start if curr_end < val_start else curr_end
-                    elif val_end < val_start:
-                        val_curr = curr_start if curr_start > curr_end else curr_end
-                    else:
-                        val_curr = val_end
-
-                    pos_inter[mx_k] = val_curr
+                    pos_inter[mx_k] = self._calculer_niveau_courbe(val_start, val_end, t)
                 self._envoyer_position_canal_wing(cp["ch"], pos_inter)
 
 
@@ -1028,22 +1070,74 @@ class RotaView(BoxLayout):
 
     mode_polaire_plan = False
     plan_verrouille = True
-    pos_selectch_m = [0.0, 6.0]  # Position libre (x_m, y_m) de selectCH sur le plan
+    ch_point_s = 1
+    pos_selectch_m = [0.0, 6.0]
+    pos_selectch_cible = [0.0, 6.0]
+
+    def action_ch_point_s(self):
+        w = getattr(self, "intxt_ch_point_s", None)
+        if w and w.text.strip().isdigit():
+            val = int(w.text.strip())
+            if 1 <= val <= 48:
+                self.ch_point_s = val
+                w.text = str(val)
+                if getattr(self, "bouton_ch_point_s", None):
+                    self.bouton_ch_point_s.background_color = "#568203"
+                self.envoyer_position_libre_selectch()
+                return
+        if getattr(self, "bouton_ch_point_s", None):
+            self.bouton_ch_point_s.background_color = "#E12C48"
+        self.lbl_plan_info.text = "Erreur : CH Point S entre 1 et 48"
+
+    def _pas_lissage_selectch(self, dt):
+        cx, cy = self.pos_selectch_cible
+        mx, my = self.pos_selectch_m
+        dx, dy = cx - mx, cy - my
+        if abs(dx) < 0.005 and abs(dy) < 0.005:
+            return
+        nx = round(mx + dx * 0.30, 3)
+        ny = round(my + dy * 0.30, 3)
+        self.pos_selectch_m = [nx, ny]
+        self.envoyer_position_libre_selectch()
+        if self.plan_widget:
+            self.plan_widget.redessiner()
 
     def envoyer_position_libre_selectch(self):
-        ch_txt = self.intxt_selectCH_wing.text.strip()
-        ch_num = int(ch_txt) if ch_txt.isdigit() else int(selectedCH)
-        if ch_num <= 0:
-            return
+        w = getattr(self, "intxt_ch_point_s", None)
+        if w and w.text.strip().isdigit():
+            val = int(w.text.strip())
+            if 1 <= val <= 48:
+                self.ch_point_s = val
 
+        ch_num = self.ch_point_s
         prefix = f"/%{PYTHON_PORT}/ch/{ch_num}" if ch_num < 41 else f"/%{PYTHON_PORT}/aux/{ch_num - 40}"
         xm, ym = self.pos_selectch_m
-        ang = (math.degrees(math.atan2(xm, ym))) % 360
-        dist = math.hypot(xm, ym)
+        n = len(self.positions_enceintes_m)
+        if n < 2:
+            return
 
-        # Calcule et envoie la répartition entre les enceintes selon l'angle libre
-        self.calculer_et_envoyer_rotation(ang, prefix)
-        self.lbl_plan_info.text = f"SelectCH ({ch_num}) : X={xm}m Y={ym}m | {round(ang, 1)}° ({round(dist, 1)}m)"
+        poids = []
+        exposant = 2.0
+        rayon_min = 0.8
+
+        for idx in sorted(self.positions_enceintes_m.keys()):
+            ex, ey = self.positions_enceintes_m[idx]
+            d = math.hypot(xm - ex, ym - ey)
+            p = 1.0 / (max(rayon_min, d) ** exposant)
+            poids.append(p)
+
+        p_max = max(poids) or 1.0
+        equilibre = max(0.0, min(1.0, ((sum(poids) / p_max) - 1.0) / max(1.0, n - 1.0)))
+        niveau_cible = 0.75 - (0.15 * equilibre)
+        niveaux_nom = [min(0.75, (p / p_max) * niveau_cible) for p in poids]
+
+        for m_idx, val_nom in enumerate(niveaux_nom, start=1):
+            val_db = self.wing_nominal_to_db(val_nom)
+            client3.send_message(f"{prefix}/send/MX{m_idx}/lvl", f"{val_db}")
+
+        ang = round((math.degrees(math.atan2(xm, ym))) % 360, 1)
+        dist = round(math.hypot(xm, ym), 1)
+        self.lbl_plan_info.text = f"Point S (CH {ch_num}) : X={round(xm, 1)}m Y={round(ym, 1)}m | {ang}° ({dist}m)"
 
     def basculer_verrou_plan(self):
         self.plan_verrouille = not self.plan_verrouille
@@ -1088,7 +1182,7 @@ class RotaView(BoxLayout):
                     return 0.0, 0.0
                 xm = max(-largeur_m / 2.0, min(largeur_m / 2.0, (px - self.center_x) / echelle))
                 ym = max(-profondeur_m / 2.0, min(profondeur_m / 2.0, (py - self.center_y) / echelle))
-                return round(xm, 1), round(ym, 1)
+                return round(xm, 2), round(ym, 2)
 
             def redessiner(self, *args):
                 if self.width <= 10 or self.height <= 10:
@@ -1143,52 +1237,63 @@ class RotaView(BoxLayout):
                         Color(1, 1, 1, 1)
                         Rectangle(pos=(ex - tex.width / 2.0, ey - tex.height / 2.0), size=tex.size, texture=tex)
 
-                    # Visualisation temps réel des sources en rotation
+                    # Visualisation temps réel des sources (toujours visibles pour régler l'angle de départ)
                     sources = (
-                        (1, rotation1, dirjoy1, (0.0, 0.95, 1.0, 1)),   # Rot 1 : Cyan
-                        (2, rotation2, dirjoy10, (1.0, 0.9, 0.1, 1)),   # Rot 2 : Jaune
-                        (3, rotation3, dirjoy100, (1.0, 0.2, 0.8, 1))   # Rot 3 : Magenta
+                        (1, rotation1, dirjoy1, (0.0, 0.95, 1.0, 1.0 if rotation1 == 1 else 0.55)),   # Rot 1 : Cyan
+                        (2, rotation2, dirjoy10, (1.0, 0.9, 0.1, 1.0 if rotation2 == 1 else 0.55)),   # Rot 2 : Jaune
+                        (3, rotation3, dirjoy100, (1.0, 0.2, 0.8, 1.0 if rotation3 == 1 else 0.55))   # Rot 3 : Magenta
                     )
                     for num_rot, actif, ang_src, col in sources:
-                        if actif == 1:
-                            rad = math.radians(ang_src)
-                            sx, sy, _ = self.salle_vers_ecran(8.0 * math.sin(rad), 8.0 * math.cos(rad))
-                            Color(*col)
-                            Ellipse(pos=(sx - 9, sy - 9), size=(18, 18))
-                            lbl_num = CoreLabel(text=str(num_rot), font_size=13, bold=True)
-                            lbl_num.refresh()
-                            tex = lbl_num.texture
-                            Color(0, 0, 0, 1)
-                            Rectangle(pos=(sx - tex.width / 2.0, sy - tex.height / 2.0), size=tex.size, texture=tex)
+                        rad = math.radians(ang_src)
+                        sx, sy, _ = self.salle_vers_ecran(8.0 * math.sin(rad), 8.0 * math.cos(rad))
+                        Color(*col)
+                        Ellipse(pos=(sx - 9, sy - 9), size=(18, 18))
+                        lbl_num = CoreLabel(text=str(num_rot), font_size=13, bold=True)
+                        lbl_num.refresh()
+                        tex = lbl_num.texture
+                        Color(0, 0, 0, 1)
+                        Rectangle(pos=(sx - tex.width / 2.0, sy - tex.height / 2.0), size=tex.size, texture=tex)
 
                     # Pastille libre pour SelectCH quand rotation3 est arrêtée
-                    if rotation3 == 0:
-                        sxm, sym = self.pv.pos_selectch_m
-                        sx, sy, _ = self.salle_vers_ecran(sxm, sym)
-                        Color(1.0, 0.2, 0.8, 1)
-                        Ellipse(pos=(sx - 11, sy - 11), size=(22, 22))
-                        lbl_s = CoreLabel(text="S", font_size=14, bold=True)
-                        lbl_s.refresh()
-                        tex = lbl_s.texture
-                        Color(1, 1, 1, 1)
-                        Rectangle(pos=(sx - tex.width / 2.0, sy - tex.height / 2.0), size=tex.size, texture=tex)
+                
+                    sxm, sym = self.pv.pos_selectch_m
+                    sx, sy, _ = self.salle_vers_ecran(sxm, sym)
+                    Color(1.0, 0.2, 0.8, 1)
+                    Ellipse(pos=(sx - 11, sy - 11), size=(22, 22))
+                    lbl_s = CoreLabel(text="S", font_size=14, bold=True)
+                    lbl_s.refresh()
+                    tex = lbl_s.texture
+                    Color(1, 1, 1, 1)
+                    Rectangle(pos=(sx - tex.width / 2.0, sy - tex.height / 2.0), size=tex.size, texture=tex)
 
             def on_touch_down(self, touch):
                 if not self.collide_point(*touch.pos):
                     return False
 
-                # 1. Priorité au déplacement libre de SelectCH (si rotation3 == 0, fonctionne même plan verrouillé !)
-                if rotation3 == 0:
-                    sxm, sym = self.pv.pos_selectch_m
-                    sx, sy, _ = self.salle_vers_ecran(sxm, sym)
+                # 1. Priorité au réglage/recalage direct des rotations (pastilles 1, 2, 3 — actives ou à l'arrêt)
+                sources_actuelles = (
+                    (1, dirjoy1),
+                    (2, dirjoy10),
+                    (3, dirjoy100),
+                )
+                for num_rot, ang_src in sources_actuelles:
+                    rad = math.radians(ang_src)
+                    sx, sy, _ = self.salle_vers_ecran(8.0 * math.sin(rad), 8.0 * math.cos(rad))
                     if math.hypot(touch.x - sx, touch.y - sy) <= 20:
-                        self.selectch_actif = True
-                        self.redessiner()
+                        self.rot_active_drag = num_rot
                         return True
 
-                # 2. Déplacement des enceintes (uniquement si le plan est déverrouillé)
+                # 2. Déplacement libre du Point S (toujours actif)
+                sxm, sym = self.pv.pos_selectch_m
+                sx, sy, _ = self.salle_vers_ecran(sxm, sym)
+                if math.hypot(touch.x - sx, touch.y - sy) <= 20:
+                    self.selectch_actif = True
+                    self.redessiner()
+                    return True
+
+                # 3. Déplacement des enceintes (uniquement si le plan est déverrouillé)
                 if self.pv.plan_verrouille:
-                    self.pv.lbl_plan_info.text = "Plan verrouillé ! (Pastille 'S' déplaçable)"
+                    self.pv.lbl_plan_info.text = "Plan verrouillé ! (Pastilles S, 1, 2, 3 déplaçables)"
                     return False
                 for idx, (xm, ym) in self.pv.positions_enceintes_m.items():
                     ex, ey, _ = self.salle_vers_ecran(xm, ym)
@@ -1199,13 +1304,37 @@ class RotaView(BoxLayout):
                 return False
 
             def on_touch_move(self, touch):
-                if getattr(self, "selectch_actif", False) and self.collide_point(*touch.pos):
+                global dirjoy1, dirjoy10, dirjoy100
+
+                # 1. Recalage angulaire en direct de la rotation attrapée (1, 2 ou 3)
+                num_rot = getattr(self, "rot_active_drag", None)
+                if num_rot is not None and self.collide_point(*touch.pos):
                     xm, ym = self.ecran_vers_salle(touch.x, touch.y)
-                    self.pv.pos_selectch_m = [xm, ym]
-                    self.pv.envoyer_position_libre_selectch()
+                    nouvel_ang = round((math.degrees(math.atan2(xm, ym))) % 360, 1)
+                    if num_rot == 1:
+                        dirjoy1 = nouvel_ang
+                        if rotation1 == 1 and self.pv.pause_rot1:
+                            self.pv.calculer_et_envoyer_rotation(dirjoy1, f"/%{PYTHON_PORT}/ch/{chfixe1}")
+                    elif num_rot == 2:
+                        dirjoy10 = nouvel_ang
+                        if rotation2 == 1 and self.pv.pause_rot2:
+                            self.pv.calculer_et_envoyer_rotation(dirjoy10, f"/%{PYTHON_PORT}/ch/{chfixe2}")
+                    elif num_rot == 3:
+                        dirjoy100 = nouvel_ang
+                        if rotation3 == 1 and self.pv.pause_rot3:
+                            prefix = f"/%{PYTHON_PORT}/ch/{Mem_selectedCH}" if Mem_selectedCH < 41 else f"/%{PYTHON_PORT}/aux/{Mem_selectedCH - 40}"
+                            self.pv.calculer_et_envoyer_rotation(dirjoy100, prefix)
+                    self.pv.lbl_plan_info.text = f"Rotation {num_rot} -> {nouvel_ang}°"
                     self.redessiner()
                     return True
 
+                # 2. Déplacement libre du Point S
+                if getattr(self, "selectch_actif", False) and self.collide_point(*touch.pos):
+                    xm, ym = self.ecran_vers_salle(touch.x, touch.y)
+                    self.pv.pos_selectch_cible = [xm, ym]
+                    return True
+
+                # 3. Déplacement des enceintes (plan déverrouillé)
                 if self.enceinte_active is not None and self.collide_point(*touch.pos):
                     idx = self.enceinte_active
                     xm, ym = self.ecran_vers_salle(touch.x, touch.y)
@@ -1219,8 +1348,14 @@ class RotaView(BoxLayout):
                 return False
 
             def on_touch_up(self, touch):
+                if getattr(self, "rot_active_drag", None) is not None:
+                    self.rot_active_drag = None
+                    self.redessiner()
+                    return True
                 if getattr(self, "selectch_actif", False):
                     self.selectch_actif = False
+                    self.pv.pos_selectch_m = list(self.pv.pos_selectch_cible)
+                    self.pv.envoyer_position_libre_selectch()
                     self.redessiner()
                     return True
                 if self.enceinte_active is not None:
@@ -1228,6 +1363,7 @@ class RotaView(BoxLayout):
                     self.redessiner()
                     return True
                 return False
+
         self.plan_widget = PlanCanvasPermanent(self)
         self.plan_container.clear_widgets()
         self.plan_container.add_widget(self.plan_widget)
@@ -1538,7 +1674,21 @@ class RotaView(BoxLayout):
             for fam in ("bus", "mtx", "main"):
                 if fam in donnees["config_groupes_delays"]:
                     self.config_groupes_delays[fam] = donnees["config_groupes_delays"][fam]
-
+        if "pistes_usb_test" in donnees and isinstance(donnees["pistes_usb_test"], list):
+            chargees = list(donnees["pistes_usb_test"])
+            while len(chargees) < 10:
+                chargees.append(len(chargees) + 1)
+            self.pistes_usb_test = chargees[:10]
+        if "courbe_chasers" in donnees:
+            self.courbe_chasers = str(donnees["courbe_chasers"])
+            self._maj_bouton_courbe_ui()
+        if "ch_point_s" in donnees:
+            self.ch_point_s = int(donnees["ch_point_s"])
+            if getattr(self, "intxt_ch_point_s", None):
+                self.intxt_ch_point_s.text = str(self.ch_point_s)
+        if "pos_selectch_m" in donnees and isinstance(donnees["pos_selectch_m"], list):
+            self.pos_selectch_m = list(donnees["pos_selectch_m"])
+            self.pos_selectch_cible = list(donnees["pos_selectch_m"])
 
         App.get_running_app().title = f"Rotat°OSC preset={self.nomduprojet}"
         self.txt_adresse_locale1.text = f"{self.nomduprojet} Load"
@@ -1676,7 +1826,11 @@ class RotaView(BoxLayout):
             for ch_obj in self.chasers_hybrides
         ]
         donnees_a_sauvegarder["config_groupes_delays"] = self.config_groupes_delays
-
+        donnees_a_sauvegarder["pistes_usb_test"] = self.pistes_usb_test
+        donnees_a_sauvegarder["courbe_chasers"] = self.courbe_chasers
+        donnees_a_sauvegarder["ch_point_s"] = self.ch_point_s
+        donnees_a_sauvegarder["pos_selectch_m"] = self.pos_selectch_m
+        
         store.put("Noway", **donnees_a_sauvegarder)
 
         self.action_CHfixe1()
@@ -1855,9 +2009,16 @@ class RotaView(BoxLayout):
     def action_storeMemoxch2_4(self):
         if SAUV == 1 and rotation1 == 0 and rotation2 == 0 and rotation3 == 0: self.sauvegarder_Xchannel_routing_matrices(self.Xchannel2, f"{self.nomduprojet}_WING_BACKUP_Memoxch2_4")
     def action_selectCH(self):
-        if self.intxt_selectCH_wing.text.strip().isdigit():
-            client3.send_message(f"/%{PYTHON_PORT}/$ctl/$stat/selidx", int(self.intxt_selectCH_wing.text.strip()))
+        global selectedCH
+        saisie = self.intxt_selectCH_wing.text.strip()
+        if saisie.isdigit() and 1 <= int(saisie) <= 48:
+            selectedCH = int(saisie)
+            self.bouton_selectCH_wing.background_color = "#568203"
+            self.txt_adresse_locale1.text = f"Rota 3 -> CH {selectedCH}"
             self.MAJ_LCD()
+        else:
+            self.bouton_selectCH_wing.background_color = "#E12C48"
+            self.txt_adresse_locale1.text = "Erreur : CH Rota 3 entre 1 et 48"
 
     def __init__(self):
         super(RotaView, self).__init__()
@@ -1894,7 +2055,7 @@ class RotaView(BoxLayout):
         self.txt_adresse_locale2.text = f"IP:{self.obtenir_ip_locale()}"
         self.init_plan_permanent()
         Clock.schedule_interval(self.rafraichir_plan_temps_reel, 0.05)
-
+        Clock.schedule_interval(self._pas_lissage_selectch, 0.025)
         Clock.schedule_once(self.ouvrir_popup, 0.5)
         self.MAJ_LCD()
         self.mettre_a_jour_ui("ui mise a jour")
@@ -2019,8 +2180,6 @@ class RotaView(BoxLayout):
             self.txt_adresse_locale1.font_size = 12
             threading.Thread(target=self.lire_tous_delays_wing, daemon=True).start()
 
-        if address == "/$ctl/$stat/selidx" and premier_arg is not None:
-            selectedCH = premier_arg
 
         if fnmatch.fnmatchcase(address, "/ch/*/send/MX*/lvl"):
             if SAUV == 0 and premier_arg is not None:
@@ -2088,9 +2247,36 @@ class RotaView(BoxLayout):
             except (ValueError, TypeError):
                 pass
 
+        # --- SUIVI EN DIRECT DU LECTEUR USB WING ---
+        if address == "/play/$pos" and premier_arg is not None:
+            try:
+                val = next(iter(premier_arg)) if isinstance(premier_arg, (list, tuple)) else premier_arg
+                self._usb_pos_s = float(val)
+                if self._usb_total_s <= 0.0:
+                    client3.send_message(f"/%{PYTHON_PORT}/play/$total", None)
+                    client3.send_message(f"/%{PYTHON_PORT}/play/$song", None)
+                Clock.schedule_once(lambda dt: self._rafraichir_lecteur_usb_ui())
+            except (ValueError, TypeError):
+                pass
+        elif address == "/play/$total" and args:
+            try:
+                val = next(reversed(args))
+                self._usb_total_s = float(val)
+                Clock.schedule_once(lambda dt: self._rafraichir_lecteur_usb_ui())
+            except (ValueError, TypeError):
+                pass
+
+
+        elif address == "/play/$song" and premier_arg is not None:
+            self._usb_song_nom = str(premier_arg)
+            Clock.schedule_once(lambda dt: self._rafraichir_lecteur_usb_ui())
+        elif address == "/play/$actstate" and premier_arg is not None:
+            self._usb_actstate = str(premier_arg).upper()
+            Clock.schedule_once(lambda dt: self._rafraichir_lecteur_usb_ui())
 
 
     def MAJ_LCD(self):
+        global selectedCH
         self.txt_vitesse.text = f"vitesse={int(510 - (10000 * Delay)) / 10}"
         client2.send_message("/vitesse", (int(510 - (10000 * Delay)) / 10))
         if counter == 0:
@@ -2107,9 +2293,9 @@ class RotaView(BoxLayout):
             shift_out(nums[int(val % 10)])
         elif counter == 2:
             if rotation3 == 0:
-                client3.send_message(f"/%{PYTHON_PORT}/$ctl/$stat/selidx", list())
-                time.sleep(0.5)
-            self.intxt_selectCH_wing.text = f"{selectedCH}"
+                saisie = self.intxt_selectCH_wing.text.strip()
+                if saisie.isdigit() and 1 <= int(saisie) <= 48:
+                    selectedCH = int(saisie)
             val = int(selectedCH)
             shift_out(0xC6 - 0x80)
             shift_out(nums[int((val / 10) % 10)])
@@ -2146,7 +2332,7 @@ class RotaView(BoxLayout):
             self.demarrer_boucle(1)
             self.bouton_rota1_go.background_color = "#cd5c5c"
             client2.send_message("/rot1", rotation1)
-            dirjoy1 = 160
+            
         elif counter == 1 and rotation2 == 0:
             for m in range(1, 9):
                 client3.send_message(f"/%{PYTHON_PORT}/ch/{chfixe2}/send/MX{m}/lvl", list())
@@ -2157,7 +2343,7 @@ class RotaView(BoxLayout):
             self.demarrer_boucle(1)
             self.bouton_rota2_go.background_color = "#cd5c5c"
             client2.send_message("/rot2", rotation2)
-            dirjoy10 = 40
+            
         elif counter == 2 and rotation3 == 0 and int(selectedCH) not in (chfixe1, chfixe2):
             self.MAJ_LCD()
             Mem_selectedCH = int(selectedCH)
@@ -2209,6 +2395,7 @@ class RotaView(BoxLayout):
             self.bouton_pause3.text = "Pause"
             self.bouton_pause3.background_color = "#f1c40f"
             rotation3 = 0
+            self.pos_selectch_cible = list(self.pos_selectch_m)
             if self.plan_widget: self.plan_widget.redessiner()
             self.arreter_boucle(1)
             self.bouton_rota3_go.background_color = "#568203"
@@ -2258,19 +2445,19 @@ class RotaView(BoxLayout):
         if self._lbl_debug_usb:
             self._lbl_debug_usb.text = "Écoute Show/Snapshots & Play active -> testez un numéro de Snapshot (1, 2, 3, 4) !"
 
-    def lancer_son_usb_wing(self, num_snapshot):
+    def lancer_son_usb_wing(self, num_piste):
         self._ecoute_osc_usb = True
-        saisie = str(num_snapshot).strip()
+        saisie = str(num_piste).strip()
         if not saisie.isdigit():
-            self.txt_adresse_locale1.text = "Erreur : indiquez le n° du Snapshot (1, 2, 3...)"
+            self.txt_adresse_locale1.text = "Erreur : indiquez le n° de piste dans la playlist USB (1, 2, 3...)"
             return
 
         idx = max(1, int(saisie))
-        print(f"[ENVOI WING SHOW] Snapshot #{idx} -> /$ctl/lib/$actionidx + GO")
-        client3.send_message(f"/%{PYTHON_PORT}/$ctl/lib/$actionidx", [idx])
-        time.sleep(0.05)
-        client3.send_message(f"/%{PYTHON_PORT}/$ctl/lib/$action", ["GO"])
-        self.txt_adresse_locale1.text = f"Snapshot #{idx} lancé -> Son USB sur AUX 2 (CH 42)"
+        print(f"[ENVOI WING USB] Piste #{idx} -> /play/$actionidx + PLAY")
+        client3.send_message(f"/%{PYTHON_PORT}/play/$actionidx", [idx])
+        time.sleep(0.1)
+        client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["PLAY"])
+        self.txt_adresse_locale1.text = f"Piste USB #{idx} lancée -> AUX 2 (CH 42)"
 
     def stopper_son_usb_wing(self):
         client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["STOP"])
@@ -2314,9 +2501,8 @@ class RotaView(BoxLayout):
                         mx_k = f"MX{m}"
                         v0 = float(cs["pos_depart"].get(mx_k, 0.0))
                         v1 = float(cs["pos_arrivee"].get(mx_k, 0.0))
-                        c_s = v0 * (1 - pow(t, 3))
-                        c_e = v1 * (1 - pow((1 - t), 3))
-                        pos_inter[mx_k] = (v0 if c_e < v0 else c_e) if v1 > v0 else ((c_s if c_s > c_e else c_e) if v1 < v0 else v1)
+                        pos_inter[mx_k] = self._calculer_niveau_courbe(v0, v1, t)
+
                     self._envoyer_position_canal_wing(cs["ch"], pos_inter)
 
             # Phase 2 : Maintien (Hold) sur la mémoire atteinte avant le pas suivant
@@ -2505,9 +2691,8 @@ class RotaView(BoxLayout):
                         mx_k = f"MX{m}"
                         v0 = float(ch_obj["pos_depart"].get(mx_k, 0.0))
                         v1 = float(ch_obj["pos_arrivee"].get(mx_k, 0.0))
-                        c_s = v0 * (1 - pow(t, 3))
-                        c_e = v1 * (1 - pow((1 - t), 3))
-                        pos_inter[mx_k] = (v0 if c_e < v0 else c_e) if v1 > v0 else ((c_s if c_s > c_e else c_e) if v1 < v0 else v1)
+                        pos_inter[mx_k] = self._calculer_niveau_courbe(v0, v1, t)
+
                     self._envoyer_position_canal_wing(ch_obj["ch"], pos_inter)
 
             # Phase 2 : Maintien (Hold) propre à la mémoire atteinte
@@ -3316,7 +3501,7 @@ class RotaView(BoxLayout):
         )
 
         def fermer_delays(instance):
-            self._ui_delays_refs = {"indiv": {}, "grp_lbls": {}, "grp_inputs": {}}
+            self._ui_delays_refs = {"indiv": {}, "indiv_leds": {}, "grp_lbls": {}, "grp_inputs": {}, "grp_btns_on": {}}
             self._stopper_repetition_delay()
             pop.dismiss()
 
@@ -3326,85 +3511,222 @@ class RotaView(BoxLayout):
         threading.Thread(target=self.lire_tous_delays_wing, daemon=True).start()
 
 
+    pistes_usb_test = list((1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+    _ecoute_osc_usb = False
+    _lbl_debug_usb = None
+    _usb_pos_s = 0.0
+    _usb_total_s = 0.0
+    _usb_song_nom = "Aucun morceau"
+    _usb_actstate = "STOP"
+    _ui_usb_refs = {}
+    _timer_abonnement_usb = None
+
+    def _formater_mmss(self, secondes):
+        s = max(0, int(round(float(secondes))))
+        return f"{s // 60:02d}:{s % 60:02d}"
+
+    def _rafraichir_lecteur_usb_ui(self):
+        refs = self._ui_usb_refs
+        if not refs:
+            return
+        tot = max(0.0, self._usb_total_s)
+        pos = max(0.0, min(tot, self._usb_pos_s)) if tot > 0 else max(0.0, self._usb_pos_s)
+        reste = max(0.0, tot - pos)
+
+        if "lbl_titre_song" in refs:
+            nom = self._usb_song_nom.strip() if self._usb_song_nom.strip() else "En attente de lecture..."
+            refs["lbl_titre_song"].text = f"[{self._usb_actstate}]  {nom}"
+
+        if "prog_bar" in refs:
+            refs["prog_bar"].max = tot if tot > 0 else 100.0
+            refs["prog_bar"].value = pos
+
+        if "lbl_temps" in refs:
+            refs["lbl_temps"].text = (
+                f"Écoulé : {self._formater_mmss(pos)}   |   "
+                f"Durée : {self._formater_mmss(tot)}   |   "
+                f"Reste : -{self._formater_mmss(reste)}"
+            )
+
+        if "btn_pause" in refs:
+            btn_p = refs["btn_pause"]
+            if self._usb_actstate == "PAUSE":
+                btn_p.text = "REPRISE"
+                btn_p.background_color = "#2ecc71"
+            else:
+                btn_p.text = "PAUSE"
+                btn_p.background_color = "#f39c12"
+
+    def basculer_pause_usb_wing(self):
+        if self._usb_actstate == "PAUSE":
+            client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["PLAY"])
+            self._usb_actstate = "PLAY"
+            self.txt_adresse_locale1.text = "Lecture USB reprise"
+        else:
+            client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["PAUSE"])
+            self._usb_actstate = "PAUSE"
+            self.txt_adresse_locale1.text = "Lecture USB en Pause"
+        self._rafraichir_lecteur_usb_ui()
+
+    def interroger_usb_wing(self):
+        self._ecoute_osc_usb = True
+        client3.send_message(f"/%{PYTHON_PORT}/*S", None)
+        for node in ("/play/$song", "/play/$total", "/play/$pos", "/play/$actstate"):
+            client3.send_message(f"/%{PYTHON_PORT}{node}", None)
+
+    def lancer_son_usb_wing(self, num_piste):
+        self._ecoute_osc_usb = True
+        saisie = str(num_piste).strip()
+        if not saisie.isdigit():
+            self.txt_adresse_locale1.text = "Erreur : indiquez le n° de piste dans la playlist USB (1, 2, 3...)"
+            return
+
+        idx = max(1, int(saisie))
+        client3.send_message(f"/%{PYTHON_PORT}/*S", None)
+        client3.send_message(f"/%{PYTHON_PORT}/play/$actionidx", [idx])
+        time.sleep(0.1)
+        client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["PLAY"])
+        Clock.schedule_once(lambda dt: self.interroger_usb_wing(), 0.35)
+        self.txt_adresse_locale1.text = f"Piste USB #{idx} lancée -> AUX 2 (CH 42)"
+
+    def stopper_son_usb_wing(self):
+        client3.send_message(f"/%{PYTHON_PORT}/play/$action", ["STOP"])
+        self._usb_actstate = "STOP"
+        self._usb_pos_s = 0.0
+        self._rafraichir_lecteur_usb_ui()
+        self.txt_adresse_locale1.text = "Lecture USB Stoppée"
+
     def ouvrir_popup_sons_usb(self):
         self._ecoute_osc_usb = True
+        self._ui_usb_refs = {}
         box = BoxLayout(orientation='vertical', padding=12, spacing=8)
 
-        lbl_titre = Label(
-            text="Test Lecteur USB Wing (AUX 2 / CH 42)",
+        # Zone lecteur en direct : Titre + Barre de progression + Temps restant
+        carte_lecteur = BoxLayout(orientation='vertical', padding=8, spacing=6, size_hint_y=None, height=110)
+        with carte_lecteur.canvas.before:
+            Color(0.14, 0.17, 0.24, 1)
+            rect_l = Rectangle(pos=carte_lecteur.pos, size=carte_lecteur.size)
+        carte_lecteur.bind(pos=lambda inst, val, r=rect_l: setattr(r, 'pos', val),
+                           size=lambda inst, val, r=rect_l: setattr(r, 'size', val))
+
+        lbl_titre_song = Label(
+            text=f"[{self._usb_actstate}]  {self._usb_song_nom}",
             bold=True,
+            font_size=14,
+            color=(0.2, 0.95, 1.0, 1),
             size_hint_y=None,
-            height=28
+            height=26
         )
-        box.add_widget(lbl_titre)
-
-        self._lbl_debug_usb = Label(
-            text="Cliquez sur 'Tester/Écouter Wing' puis sur PLAY sur la console.",
-            halign="center",
-            valign="middle",
-            text_size=(400, None),
+        prog_bar = ProgressBar(max=100, value=0, size_hint_y=None, height=18)
+        lbl_temps = Label(
+            text="Écoulé : 00:00   |   Durée : 00:00   |   Reste : -00:00",
             font_size=13,
-            color=(0.2, 0.9, 1.0, 1),
+            bold=True,
+            color=(1.0, 0.85, 0.3, 1),
             size_hint_y=None,
-            height=48
+            height=24
         )
-        box.add_widget(self._lbl_debug_usb)
+        carte_lecteur.add_widget(lbl_titre_song)
+        carte_lecteur.add_widget(prog_bar)
+        carte_lecteur.add_widget(lbl_temps)
+        box.add_widget(carte_lecteur)
 
-        inputs_pistes = []
-        couleurs = list(("#2980b9", "#27ae60", "#e67e22", "#9b59b6"))
+        self._ui_usb_refs["lbl_titre_song"] = lbl_titre_song
+        self._ui_usb_refs["prog_bar"] = prog_bar
+        self._ui_usb_refs["lbl_temps"] = lbl_temps
 
-        for i in range(4):
-            ligne = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=42)
-            lbl = Label(text=f"Piste USB :", size_hint_x=0.35)
+        # Les 10 pistes favorites mémorisées dans le projet (2 colonnes de 5)
+        inputs_pistes = [None] * 10
+        couleurs = [
+            "#2980b9", "#27ae60", "#e67e22", "#9b59b6", "#16a085",
+            "#2980b9", "#27ae60", "#e67e22", "#9b59b6", "#16a085"
+        ]
+
+        grille_pistes = BoxLayout(orientation='horizontal', spacing=14, size_hint_y=None, height=220)
+        col_gauche = BoxLayout(orientation='vertical', spacing=5)
+        col_droite = BoxLayout(orientation='vertical', spacing=5)
+
+        for i in range(10):
+            ligne = BoxLayout(orientation='horizontal', spacing=6, size_hint_y=None, height=38)
+            lbl = Label(text=f"Piste {i+1:02d} :", bold=True, size_hint_x=0.32)
             txt_piste = TextInput(
-                text=str(self.pistes_usb_test[ i ]),
+                text=str(self.pistes_usb_test[i]),
                 multiline=False,
                 write_tab=False,
                 use_bubble=True,
-                size_hint_x=0.25
+                size_hint_x=0.24
             )
-            inputs_pistes.append(txt_piste)
+            inputs_pistes[i] = txt_piste
             btn_play = Button(
-                text=f"PLAY SON {i+1}",
+                text=f"PLAY {i+1}",
                 background_normal='',
-                background_color=couleurs[ i ],
+                background_color=couleurs[i],
                 bold=True,
-                size_hint_x=0.4
+                size_hint_x=0.44
             )
             btn_play.bind(on_press=lambda b, ti=txt_piste: self.lancer_son_usb_wing(ti.text))
             ligne.add_widget(lbl)
             ligne.add_widget(txt_piste)
             ligne.add_widget(btn_play)
-            box.add_widget(ligne)
 
-        barre_bas = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=46)
-        btn_scan = Button(text="Écouter Wing", background_normal='', background_color="#16a085", bold=True)
+            if i < 5:
+                col_gauche.add_widget(ligne)
+            else:
+                col_droite.add_widget(ligne)
+
+        grille_pistes.add_widget(col_gauche)
+        grille_pistes.add_widget(col_droite)
+        box.add_widget(grille_pistes)
+
+
+        # Barre de transport : Pause/Reprise + Stop + Fermer
+        barre_bas = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=48)
+        btn_pause = Button(
+            text="REPRISE" if self._usb_actstate == "PAUSE" else "PAUSE",
+            background_normal='',
+            background_color="#2ecc71" if self._usb_actstate == "PAUSE" else "#f39c12",
+            color=(0, 0, 0, 1),
+            bold=True
+        )
         btn_stop = Button(text="STOP USB", background_normal='', background_color="#E12C48", bold=True)
         btn_fermer = Button(text="Fermer", background_normal='', background_color="#34495e")
-        barre_bas.add_widget(btn_scan)
+
+        self._ui_usb_refs["btn_pause"] = btn_pause
+        barre_bas.add_widget(btn_pause)
         barre_bas.add_widget(btn_stop)
         barre_bas.add_widget(btn_fermer)
         box.add_widget(barre_bas)
 
         pop = Popup(
-            title="Test Sons USB Wing (AUX 2 / CH 42)",
+            title="Lecteur Playlist USB Wing     NE PAS OUBLIER D'OUVRIR LA PLAYLIST",
             content=box,
             size_hint=(None, None),
-            size=(450, 410),
+            size=(760, 460),
             auto_dismiss=False
         )
 
+        # Maintient l'abonnement OSC actif toutes les 4s tant que la popup est ouverte
+        if self._timer_abonnement_usb is not None:
+            self._timer_abonnement_usb.cancel()
+        self._timer_abonnement_usb = Clock.schedule_interval(lambda dt: self.interroger_usb_wing(), 4.0)
+
         def fermer(instance):
-            for i in range(4):
-                if inputs_pistes[ i ].text.strip().isdigit():
-                    self.pistes_usb_test[ i ] = int(inputs_pistes[ i ].text.strip())
+            for i in range(10):
+                if inputs_pistes[i].text.strip().isdigit():
+                    self.pistes_usb_test[i] = int(inputs_pistes[i].text.strip())
+            if self._timer_abonnement_usb is not None:
+                self._timer_abonnement_usb.cancel()
+                self._timer_abonnement_usb = None
             self._ecoute_osc_usb = False
-            self._lbl_debug_usb = None
+            self._ui_usb_refs = {}
             pop.dismiss()
 
-        btn_scan.bind(on_press=lambda b: self.interroger_usb_wing())
+        btn_pause.bind(on_press=lambda b: self.basculer_pause_usb_wing())
         btn_stop.bind(on_press=lambda b: self.stopper_son_usb_wing())
         btn_fermer.bind(on_press=fermer)
+
+        self.interroger_usb_wing()
+        self._rafraichir_lecteur_usb_ui()
         pop.open()
 
     def ouvrir_popup(self, dt):
